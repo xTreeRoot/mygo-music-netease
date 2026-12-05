@@ -1,12 +1,13 @@
 {
   "name": "mygo-music-netease",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
   "scripts": {
     "check": "node --check index.js",
     "test": "node --test index.test.mjs",
-    "pack": "python3 pack.py"
+    "pack": "python3 pack.py",
+    "package:universal": "python3 scripts/package-universal.py"
   }
 }

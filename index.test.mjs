@@ -1138,3 +1138,81 @@ test('artist profile and hot songs remain available when the optional album cata
   const result = await plugin.artist({ id: '5' });
   assert.equal(result.artist.id, '5'); assert.equal(result.artist.name, 'Artist'); assert.deepEqual(result.albums, []);
 });
+
+test('playlist mutations validate ownership and use private creation without mutation retries', async () => {
+  const calls=[];
+  const {plugin}=await setup(async(address,init)=>{
+    const url=new URL(address);
+    if(url.pathname==='/api/nuser/account/get')return response({code:200,profile:{userId:42,nickname:'Fixture'}});
+    if(url.pathname==='/api/v6/playlist/detail')return response({code:200,playlist:{id:8,creator:{userId:42}}});
+    const {path,data}=decode(init.body);calls.push({path,data});
+    if(path==='/api/playlist/create')return response({code:200,playlist:{id:8,name:data.name,creator:{userId:42}}});
+    return response({code:200});
+  },{cookies:{MUSIC_U:'synthetic'}});
+  assert.equal((await plugin.createPlaylist({name:' Isolated test '})).id,'8');
+  await plugin.renamePlaylist({id:'8',name:'Renamed'});
+  await plugin.deletePlaylist({id:'8'});
+  assert.deepEqual(calls.map(x=>x.path),['/api/playlist/create','/api/playlist/update/name','/api/playlist/remove']);
+  assert.equal(calls[0].data.privacy,'10');
+  assert.equal(calls[1].data.name,'Renamed');
+  assert.equal(calls[2].data.ids,'[8]');
+  await assert.rejects(plugin.createPlaylist({name:' '}));
+  await assert.rejects(plugin.renamePlaylist({id:'8',name:'x\n'}));
+  assert.equal(calls.length,3);
+});
+
+test('playlist mutations reject foreign/fixed playlists and never retry uncertain writes', async()=>{
+  for(const playlist of [{id:8,creator:{userId:99}},{id:8,creator:{userId:42},specialType:5}]){
+    let writes=0;
+    const {plugin}=await setup(async(address)=>{
+      const path=new URL(address).pathname;
+      if(path==='/api/nuser/account/get')return response({code:200,profile:{userId:42}});
+      if(path==='/api/v6/playlist/detail')return response({code:200,playlist});
+      writes++;return response({code:200});
+    },{cookies:{MUSIC_U:'synthetic'}});
+    await assert.rejects(plugin.renamePlaylist({id:'8',name:'No'}),{code:'unavailable'});
+    await assert.rejects(plugin.deletePlaylist({id:'8'}),{code:'unavailable'});
+    assert.equal(writes,0);
+  }
+  let writes=0;
+  const {plugin}=await setup(async(address)=>{
+    if(new URL(address).pathname==='/api/nuser/account/get')return response({code:200,profile:{userId:42}});
+    writes++;throw new Error('uncertain transport');
+  },{cookies:{MUSIC_U:'synthetic'}});
+  await assert.rejects(plugin.createPlaylist({name:'No automatic retry'}),{code:'network'});
+  assert.equal(writes,1);
+});
+
+test('partial create response resolves returned ID once without recreating',async()=>{
+  let writes=0,reads=0;
+  const {plugin}=await setup(async(address,init)=>{
+    const path=new URL(address).pathname;
+    if(path==='/api/nuser/account/get')return response({code:200,profile:{userId:42}});
+    if(path==='/api/v6/playlist/detail'){reads++;return response({code:200,playlist:{id:8,name:'Private',creator:{userId:42}}});}
+    writes++;assert.equal(decode(init.body).path,'/api/playlist/create');return response({code:200,playlist:{id:8}});
+  },{cookies:{MUSIC_U:'synthetic'}});
+  const made=await plugin.createPlaylist({name:'Private'});
+  assert.equal(made.id,'8');assert.equal(made.mine,true);assert.equal(writes,1);assert.equal(reads,1);
+});
+
+test('explicit isolated web sign-in validates platform account and stores only declared cookies',async()=>{
+ const {plugin,storage}=await setup(async(address,init)=>{
+  assert.equal(new URL(address).pathname,'/api/nuser/account/get');
+  assert.equal(init.headers.Cookie,'MUSIC_U=web-synthetic; __csrf=csrf');
+  return response({code:200,profile:{userId:42,nickname:'WebFixture'}});
+ });
+ host.setting=()=> 'web';
+ host.webSignIn=async options=>{assert.deepEqual(options.until,['MUSIC_U']);assert.equal(options.cookiesOf,'https://music.163.com');return {cookie:'MUSIC_U=web-synthetic; __csrf=csrf; unknown=excluded'};};
+ assert.equal((await plugin.signIn()).id,'42');
+ assert.deepEqual(storage.get('session').cookies,{MUSIC_U:'web-synthetic',__csrf:'csrf'});
+});
+test('canceled or failed web sign-in leaves original account data untouched',async()=>{
+ let finish;
+ const old={cookies:{MUSIC_U:'prior'},profile:{id:'7'}};
+ const {plugin,storage}=await setup(async()=>response({code:200,profile:{userId:42}}),old);
+ host.setting=()=> 'web';host.webSignIn=()=>new Promise(resolve=>{finish=resolve;});
+ const pending=plugin.signIn();plugin.cancelSignIn();finish({cookie:'MUSIC_U=late'});
+ await assert.rejects(pending,/取消|替换/);assert.deepEqual(storage.get('session'),old);
+ host.webSignIn=async()=>{throw new Error('user canceled');};
+ await assert.rejects(plugin.signIn(),/user canceled/);assert.deepEqual(storage.get('session'),old);
+});

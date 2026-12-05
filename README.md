@@ -77,3 +77,9 @@ npm run pack
 ## 0.1.20
 
 歌手附加专辑请求失败时保留作者资料与歌曲，避免整页失败。
+
+## 四端通用包
+
+桌面、iOS、Android 和 NAS 使用同一个 `id`、版本和 `dist/plugin-universal.zip`。NAS 在运行山海的设备端执行同一份插件，不在浏览器存储账号；账号、设置和下载仍各自隔离。安装和更新代码不搬运其他设备的 Cookie，也不删除原有私有数据。不同宿主仅按已实现能力开放登录、BT 和解码入口。
+
+构建：`python3 scripts/package-universal.py --esbuild /absolute/path/to/esbuild`。输出仅包含公开源码构建结果、清单、许可证和说明；`UNIVERSAL.json` 记录四端目标及每个文件的 SHA-256。真实账号和会员内容需分别验收，不以离线合同测试代替。

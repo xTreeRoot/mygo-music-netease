@@ -449,7 +449,24 @@ export async function signIn() {
   const started = ++epoch;
   loginEpoch = started;
   stagedRestore = null;
-  try { return await qrSignIn(started); }
+  try {
+    if (typeof host.setting === "function" && host.setting("signInMethod") === "web") {
+      const result = await host.webSignIn({ url: `${SITE}/`, cookiesOf: SITE, until: ["MUSIC_U"], userAgent: UA });
+      if (epoch !== started) throw new Error("登录已取消或被替换");
+      const cookies = {};
+      for (const pair of String(result.cookie || "").split(";")) {
+        const at = pair.indexOf("=");
+        if (at > 0 && COOKIE_NAMES.includes(pair.slice(0, at).trim())) cookies[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+      }
+      if (!cookies.MUSIC_U) throw fail("signIn", "网页登录未返回有效的网易云会话");
+      const pending = { cookies, profile: null };
+      pending.profile = await profileFor(pending);
+      if (epoch !== started) throw new Error("登录已取消或被替换");
+      if (!pending.profile) throw fail("signIn", "平台未确认该网页登录账号");
+      applySession(pending); return pending.profile;
+    }
+    return await qrSignIn(started);
+  }
   finally { if (loginEpoch === started) loginEpoch = null; }
 }
 
@@ -670,6 +687,62 @@ export async function playlists() {
     if (!data.more || items.length < 200) return result;
     if (offset >= 1800) throw new Error("账号歌单超过首版支持的 2000 个，暂时无法完整加载");
   }
+}
+
+// The platform owns these mutations. Recheck both account epoch and playlist
+// ownership before writing; never retry a mutation after an uncertain reply.
+function playlistName(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 40 || /[\x00-\x1f\x7f]/.test(value)) {
+    throw new Error("歌单名称须为 1 到 40 字符，不能包含控制字符");
+  }
+  return value.trim();
+}
+
+async function ownedPlaylist(id, activeSession, generation) {
+  const profile = await requireAccount();
+  checkAccountSession(activeSession, generation);
+  const data = await request("/api/v6/playlist/detail", { id, n: 0 }, { session: activeSession, keepSession: true });
+  checkAccountSession(activeSession, generation);
+  const item = data.playlist;
+  if (String(item?.id) !== id || String(item.creator?.userId) !== profile.id || Number(item.specialType) === 5) {
+    throw fail("unavailable", "只能编辑自己的普通歌单，不能修改喜欢列表或他人歌单");
+  }
+  return item;
+}
+
+export async function createPlaylist({ name }) {
+  name = playlistName(name);
+  const activeSession = currentSession(), generation = epoch;
+  const profile = await requireAccount();
+  checkAccountSession(activeSession, generation);
+  // Default to private: a test or a newly created playlist is not published.
+  const data = await eapi("/api/playlist/create", { name, privacy: "10", type: "NORMAL" }, { session: activeSession, keepSession: true });
+  checkAccountSession(activeSession, generation);
+  let item = data.playlist;
+  if (!item?.id) throw new Error("平台未确认新歌单，请先刷新歌单列表，不要重复创建");
+  // A successful create may omit creator/name. Read the returned ID only;
+  // never repeat the write to fill in a partial response.
+  if (String(item.creator?.userId) !== profile.id || item.name !== name) {
+    item = await ownedPlaylist(idOf(item.id), activeSession, generation);
+  }
+  if (item.name !== name) throw new Error("新歌单名称未能确认，请先刷新，不要重复创建");
+  return toPlaylist(item);
+}
+
+export async function renamePlaylist({ id, name }) {
+  id = idOf(id); name = playlistName(name);
+  const activeSession = currentSession(), generation = epoch;
+  await ownedPlaylist(id, activeSession, generation);
+  await eapi("/api/playlist/update/name", { id, name }, { session: activeSession, keepSession: true });
+  checkAccountSession(activeSession, generation);
+}
+
+export async function deletePlaylist({ id }) {
+  id = idOf(id);
+  const activeSession = currentSession(), generation = epoch;
+  await ownedPlaylist(id, activeSession, generation);
+  await eapi("/api/playlist/remove", { ids: JSON.stringify([Number(id)]) }, { session: activeSession, keepSession: true });
+  checkAccountSession(activeSession, generation);
 }
 
 export async function playlist({ id }) {
