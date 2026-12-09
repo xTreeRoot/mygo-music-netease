@@ -1132,14 +1132,27 @@ export async function stream({ id, quality = "high" }) {
 }
 
 export async function video({ id, quality = "high" }) {
-  const match = /^mv:([1-9]\d*)$/.exec(String(id));
-  if (!match) throw fail("unavailable", "请从网易云的音乐 MV 页面选择视频");
-  const mv = idOf(match[1]);
+  const identity = trackIdentity(id);
+  if (identity.program) throw fail("unavailable", "当前节目没有可播放的 MV");
   const resolution = quality === "standard" ? 240 : 480;
-  const key = `${epoch}:${mv}:${resolution}`;
-  const pending = pendingVideos.get(key) || loadVideo(mv, resolution);
+  const generation = epoch;
+  const key = `${generation}:${id}:${resolution}`;
+  const pending = pendingVideos.get(key) || (async () => {
+    let mv = identity.mv;
+    if (!mv) {
+      const [song] = await songDetails([identity.audio]);
+      if (generation !== epoch) throw new Error("账号状态已改变，请重试");
+      if (!Number.isSafeInteger(song?.mv) || song.mv <= 0) throw fail("unavailable", "当前歌曲没有可播放的 MV");
+      mv = idOf(song.mv);
+    }
+    return loadVideo(mv, resolution);
+  })();
   pendingVideos.set(key, pending);
-  try { return await pending; }
+  try {
+    const result = await pending;
+    if (generation !== epoch) throw new Error("账号状态已改变，请重试");
+    return result;
+  }
   finally { if (pendingVideos.get(key) === pending) pendingVideos.delete(key); }
 }
 

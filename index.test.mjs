@@ -65,12 +65,49 @@ test("public MV cards use a distinct ID and resolve one native stream for sound 
   assert.deepEqual(audio.headers, video.headers);
   assert.equal(audio.type, "m4a");
   assert.equal(video.url, signed.replace("http:", "https:"));
-  await assert.rejects(plugin.video({ id: "5" }), { code: "unavailable" });
-  assert.equal(requests.length, 2);
   currentURL = `${signed}&refresh=1`;
   const renewed = await plugin.stream(options);
   assert.equal(renewed.url, currentURL.replace("http:", "https:"));
   assert.equal(requests.length, 3);
+});
+
+test("ordinary songs resolve their linked MV without changing the audio stream", async () => {
+  const calls = [];
+  const { plugin } = await setup(async (address, init) => {
+    const url = new URL(address); calls.push(url.pathname);
+    if (url.pathname === "/eapi/v3/song/detail") {
+      assert.deepEqual(JSON.parse(decode(init.body).data.c), [{ id: 7 }]);
+      return response({ code: 200, songs: [{ ...song(7), mv: 5 }] });
+    }
+    if (url.pathname === "/api/song/enhance/play/mv/url") {
+      assert.equal(url.searchParams.get("id"), "5");
+      return response({ code: 200, data: { id: 5, code: 200, url: "https://fixture.vod.126.net/movie.mp4" } });
+    }
+    assert.equal(url.pathname, "/eapi/song/enhance/player/url/v1");
+    return response({ code: 200, data: [{ id: 7, code: 200, type: "mp3", url: "https://m1.music.126.net/audio.mp3" }] });
+  });
+  const [first, second] = await Promise.all([plugin.video({ id: "7" }), plugin.video({ id: "7" })]);
+  assert.equal(first.url, "https://fixture.vod.126.net/movie.mp4");
+  assert.deepEqual(first, second);
+  assert.equal(calls.length, 2);
+  assert.equal((await plugin.stream({ id: "7" })).type, "mp3");
+  assert.equal(calls.at(-1), "/eapi/song/enhance/player/url/v1");
+  await plugin.video({ id: "7" });
+  assert.equal(calls.length, 5); // Completed media URLs are not cached.
+});
+
+test("songs without MV and podcast episodes do not request an MV URL", async () => {
+  for (const mv of [undefined, 0, -1, "5", 1.5]) {
+    let calls = 0;
+    const { plugin } = await setup(async address => {
+      calls++;
+      assert.equal(new URL(address).pathname, "/eapi/v3/song/detail");
+      return response({ code: 200, songs: [{ ...song(7), mv }] });
+    });
+    await assert.rejects(plugin.video({ id: "7" }), { code: "unavailable" });
+    await assert.rejects(plugin.video({ id: "program:7:8" }), { code: "unavailable" });
+    assert.equal(calls, 1);
+  }
 });
 
 test("MV refuses paid, cross-origin and mismatched responses", async () => {
